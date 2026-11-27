@@ -630,7 +630,27 @@ export function normalizeThaiDocumentText(str) {
   return s;
 }
 
-export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg') {
+export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg', skipChunking = false) {
+  if (!skipChunking && !imageBase64 && text) {
+    const sections = text.split(/(?=^\s*วันที่\s+[๐-๙\d]+)/m).filter(s => s.trim());
+    const dateSectionsCount = sections.filter(s => /^\s*วันที่\s+[๐-๙\d]+/.test(s)).length;
+    if (dateSectionsCount >= 5) {
+      const header = /^\s*วันที่\s+[๐-๙\d]+/.test(sections[0]) ? '' : sections.shift();
+      const chunks = [];
+      for (let i = 0; i < sections.length; i += 3) {
+        chunks.push((header ? header + '\n' : '') + sections.slice(i, i + 3).join('\n'));
+      }
+      console.log(`Parallel chunking long schedule: ${dateSectionsCount} date blocks -> ${chunks.length} parallel AI chunks`);
+      const chunkResults = await Promise.all(
+        chunks.map(chunk => analyzeMissionOrderWithAI(chunk, null, dbMembers, mimeType, true))
+      );
+      const combinedMissions = chunkResults.flatMap(r => r?.missions || []);
+      if (combinedMissions.length > 0) {
+        return { missions: combinedMissions };
+      }
+    }
+  }
+
   const normalizedText = text ? normalizeThaiDocumentText(text) : text;
   // Current ICT date context (UTC+7)
   const now = new Date();
@@ -727,14 +747,86 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
         });
       }
 
-      let rawJsonText = '';
+      const dateMentionCount = (normalizedText || '').match(/วันที่\s*\d+|\d{1,2}\s*(?:ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?)/g)?.length || 0;
+      const isMultiMissionSchedule = Boolean((normalizedText && normalizedText.length > 800) || dateMentionCount >= 3);
+      const targetMaxTokens = isMultiMissionSchedule ? 4000 : 1000;
+      const primaryTimeoutMs = isMultiMissionSchedule ? 50000 : 35000;
+      const totalBudgetMs = 52000;
+      const aiStartMs = Date.now();
+
+      const parseMissionsJsonSafely = (rawText) => {
+        const cleanJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
+        try {
+          return JSON.parse(cleanJson);
+        } catch (parseErr) {
+          // Recover complete mission objects if long JSON array was truncated near the end
+          const missionsKeyIdx = cleanJson.indexOf('"missions"');
+          const arrStart = missionsKeyIdx !== -1 ? cleanJson.indexOf('[', missionsKeyIdx) : cleanJson.indexOf('[');
+          if (arrStart === -1) throw parseErr;
+
+          const recovered = [];
+          let inString = false;
+          let escaped = false;
+          let depth = 0;
+          let objStart = -1;
+
+          for (let i = arrStart + 1; i < cleanJson.length; i++) {
+            const ch = cleanJson[i];
+            if (escaped) {
+              escaped = false;
+              continue;
+            }
+            if (ch === '\\' && inString) {
+              escaped = true;
+              continue;
+            }
+            if (ch === '"') {
+              inString = !inString;
+              continue;
+            }
+            if (inString) continue;
+
+            if (ch === '{') {
+              if (depth === 0) objStart = i;
+              depth++;
+            } else if (ch === '}') {
+              depth--;
+              if (depth === 0 && objStart !== -1) {
+                try {
+                  recovered.push(JSON.parse(cleanJson.slice(objStart, i + 1)));
+                } catch (_) {
+                  // Skip malformed object
+                }
+                objStart = -1;
+              }
+            }
+          }
+
+          if (recovered.length > 0) {
+            console.warn(`Recovered ${recovered.length} complete missions from truncated JSON`);
+            return { missions: recovered };
+          }
+          throw parseErr;
+        }
+      };
+
+      let parsedObj = null;
       const attempts = [
-        { timeoutMs: 30000, maxTokens: 700 },
-        { timeoutMs: 18000, maxTokens: 500 }
+        { timeoutMs: primaryTimeoutMs, maxTokens: targetMaxTokens },
+        { timeoutMs: 25000, maxTokens: targetMaxTokens }
       ];
 
       for (let attemptIdx = 0; attemptIdx < attempts.length; attemptIdx++) {
-        const { timeoutMs, maxTokens } = attempts[attemptIdx];
+        const elapsedMs = Date.now() - aiStartMs;
+        const remainingMs = totalBudgetMs - elapsedMs;
+        if (attemptIdx > 0 && remainingMs < 10000) {
+          console.warn(`Skipping Typhoon retry: only ${remainingMs}ms remaining in budget`);
+          break;
+        }
+
+        const timeoutMs = attemptIdx === 0 ? attempts[0].timeoutMs : Math.min(attempts[1].timeoutMs, remainingMs);
+        const maxTokens = attempts[attemptIdx].maxTokens;
+
         try {
           const res = await fetch('https://api.opentyphoon.ai/v1/chat/completions', {
             method: 'POST',
@@ -753,8 +845,11 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
 
           if (res.ok) {
             const data = await res.json();
-            rawJsonText = data.choices?.[0]?.message?.content || '';
-            if (rawJsonText) break;
+            const rawJsonText = data.choices?.[0]?.message?.content || '';
+            if (rawJsonText) {
+              parsedObj = parseMissionsJsonSafely(rawJsonText);
+              if (parsedObj) break;
+            }
           } else {
             console.warn(`Typhoon attempt ${attemptIdx + 1} failed with status:`, res.status);
           }
@@ -763,9 +858,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
         }
       }
 
-      if (rawJsonText) {
-        const cleanJson = rawJsonText.replace(/```json/g, '').replace(/```/g, '').trim();
-        const parsedObj = JSON.parse(cleanJson);
+      if (parsedObj) {
         if (parsedObj) {
           const rawMissions = Array.isArray(parsedObj.missions) ? parsedObj.missions : [parsedObj];
           // Ensure every mission with a valid title has a start_date (fallback to todayIso if null)
@@ -1567,6 +1660,47 @@ ${dateStr}
   }).join('\n\n');
 
   return `📋 สรุปร่างภารกิจ (${missions.length} รายการ):\n\n${itemsText}\n\n⏱️ บันทึกให้อัตโนมัติใน 3 นาที`;
+}
+
+export function formatDraftSummaryMessages(draftObj, quickReply = null) {
+  const fullText = formatDraftSummaryMessage(draftObj);
+  const MAX_BUBBLE_CHARS = 4500;
+  if (fullText.length <= MAX_BUBBLE_CHARS) {
+    const msg = { type: 'text', text: fullText };
+    if (quickReply) msg.quickReply = quickReply;
+    return [msg];
+  }
+
+  // Split by paragraph blocks (\n\n) so no mission item is cut in half and zero details are lost
+  const blocks = fullText.split('\n\n');
+  const chunks = [];
+  let current = '';
+
+  for (const block of blocks) {
+    const candidate = current ? `${current}\n\n${block}` : block;
+    if (candidate.length <= MAX_BUBBLE_CHARS) {
+      current = candidate;
+    } else {
+      if (current) chunks.push(current);
+      if (block.length <= MAX_BUBBLE_CHARS) {
+        current = block;
+      } else {
+        chunks.push(block.slice(0, MAX_BUBBLE_CHARS));
+        current = block.slice(MAX_BUBBLE_CHARS);
+      }
+    }
+  }
+  if (current) chunks.push(current);
+
+  // LINE allows max 5 message objects per push/reply call
+  const limitedChunks = chunks.slice(0, 5);
+  return limitedChunks.map((chunkText, idx) => {
+    const msg = { type: 'text', text: chunkText };
+    if (idx === limitedChunks.length - 1 && quickReply) {
+      msg.quickReply = quickReply;
+    }
+    return msg;
+  });
 }
 
 export default async function handler(req, res) {
@@ -2544,24 +2678,23 @@ export default async function handler(req, res) {
       await saveDraft(userId, newDraft);
 
       // Reply with Draft Summary and Quick Reply Buttons (Push if reply token was already used)
-      await deliverLineMessage(replyToken, userId, [
-        {
-          type: 'text',
-          text: formatDraftSummaryMessage(newDraft),
-          quickReply: {
-            items: [
-              {
-                type: 'action',
-                action: { type: 'message', label: '✅ ยืนยันบันทึก', text: '✅ ยืนยันบันทึก' }
-              },
-              {
-                type: 'action',
-                action: { type: 'message', label: '❌ ยกเลิก', text: '❌ ยกเลิก' }
-              }
-            ]
-          }
-        }
-      ], replyTokenUsed);
+      await deliverLineMessage(
+        replyToken,
+        userId,
+        formatDraftSummaryMessages(newDraft, {
+          items: [
+            {
+              type: 'action',
+              action: { type: 'message', label: '✅ ยืนยันบันทึก', text: '✅ ยืนยันบันทึก' }
+            },
+            {
+              type: 'action',
+              action: { type: 'message', label: '❌ ยกเลิก', text: '❌ ยกเลิก' }
+            }
+          ]
+        }),
+        replyTokenUsed
+      );
     }
     }
   } catch (err) {

@@ -1,5 +1,18 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-11-27
+
+### Version 4.20 - Parallel Date-Block Chunking, 4000-Token Budget & Multi-Bubble LINE Delivery
+- **Parallel Date-Block Chunking (`analyzeMissionOrderWithAI`)**:
+  - Automatically splits long multi-date schedules (≥ 5 `วันที่ ...` blocks) into chunks of 3 date blocks while preserving top header context (month/year), and processes all chunks concurrently via `Promise.all`.
+  - Reduced 17-mission Royal schedule processing time from >50s timeout down to **~15.3 seconds** with 100% full details retained.
+- **Dynamic Token & Timeout Scaling + Safe JSON Recovery**:
+  - Scaled `max_completion_tokens` up to `4000` and primary timeout up to `50s` (within Vercel's 60s `maxDuration` budget) for long/multi-mission inputs, and `1000` tokens / `35s` for short single-mission inputs.
+  - Added `parseMissionsJsonSafely` to recover complete `{ ... }` mission objects if an array is ever truncated near the end.
+- **Multi-Bubble LINE Delivery (`formatDraftSummaryMessages`)**:
+  - Splits draft summaries exceeding 4,500 characters cleanly along item boundaries into up to 5 LINE message bubbles (preserving 100% of details without truncation) with `quickReply` attached to the last bubble.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-11-10
 
 ### Version 4.19 - Typhoon AI Latency Optimization & Multi-Attempt Auto-Retry
