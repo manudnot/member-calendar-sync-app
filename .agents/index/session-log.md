@@ -1,5 +1,17 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-03
+
+### Version 4.21 - Strict Command Matching (<=20 Chars), Buddhist Era Year Normalization (2570 -> 2027) & Numbered Mission Chunking
+- **Prevented False-Positive Confirm/Cancel/Edit Hijacking**:
+  - Restricted Confirm (`ยืนยัน`/`บันทึก`) and Cancel (`ยกเลิก`) command detection strictly to short messages (`<= 20` chars), preventing body text like `"ควรตรวจสอบยืนยัน"` or `"บันทึกข้อความ"` from bypassing AI extraction.
+  - Updated `isNewMissionOrder` to recognize structured mission fields (`ภารกิจ:`, `สถานที่:`, `รายละเอียด:`, `กำหนดการ`) and restricted `isExplicitEditCmd` to `<= 3` lines so `"แก้"`/`"แก้ไข"` inside mission bodies never triggers draft-edit mode.
+- **Generalized Thai Buddhist Era Year Normalization**:
+  - Updated `normalizeThaiDocumentText` to convert 2-digit Buddhist Era years (`60`–`89`, e.g. `ม.ค. 70` -> `ม.ค. 2570`) and added `normalizeIsoYear` in `analyzeMissionOrderWithAI` to convert any AI-returned BE ISO dates (`>= 2400`, e.g. `2570-01-03`) to CE (`2027-01-03`).
+- **Parallel Chunking for Numbered Mission Lists**:
+  - Extended parallel chunking to support `1. ภารกิจ:` ... `9. ภารกิจ:` lists (`>= 5` items), extracting all 9 missions in ~26.8s.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-11-27
 
 ### Version 4.20 - Parallel Date-Block Chunking, 4000-Token Budget & Multi-Bubble LINE Delivery

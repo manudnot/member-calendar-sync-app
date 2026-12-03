@@ -616,12 +616,12 @@ export function normalizeThaiDocumentText(str) {
   for (let i = 0; i < 10; i++) {
     s = s.replaceAll(thaiNumerals[i], String(i));
   }
-  // Convert Thai Buddhist Era 2-digit years (e.g. 69 -> 2569 / 2026)
+  // Convert Thai Buddhist Era 2-digit years (e.g. 69 -> 2569, 70 -> 2570)
   const monthAbbrs = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   monthAbbrs.forEach(m => {
     const escapedM = m.replace(/\./g, '\\.');
-    const regex = new RegExp(`(${escapedM})\\s*69\\b`, 'g');
-    s = s.replace(regex, '$1 2569');
+    const regex = new RegExp(`(${escapedM})\\s*([6-8]\\d)\\b`, 'g');
+    s = s.replace(regex, '$1 25$2');
   });
   // Convert Thai dot time (e.g. 16.00 น. -> 16:00, 09.30 น. -> 09:30)
   s = s.replace(/\b([01]?\d|2[0-3])\.([0-5]\d)(?:\s*น\.?)?/g, '$1:$2');
@@ -632,15 +632,28 @@ export function normalizeThaiDocumentText(str) {
 
 export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg', skipChunking = false) {
   if (!skipChunking && !imageBase64 && text) {
-    const sections = text.split(/(?=^\s*วันที่\s+[๐-๙\d]+)/m).filter(s => s.trim());
-    const dateSectionsCount = sections.filter(s => /^\s*วันที่\s+[๐-๙\d]+/.test(s)).length;
+    const dateSections = text.split(/(?=^\s*วันที่\s+[๐-๙\d]+)/m).filter(s => s.trim());
+    const dateSectionsCount = dateSections.filter(s => /^\s*วันที่\s+[๐-๙\d]+/.test(s)).length;
+    const numberedSections = text.split(/(?=^\s*[๐-๙\d]{1,2}\.\s*ภารกิจ)/m).filter(s => s.trim());
+    const numberedCount = numberedSections.filter(s => /^\s*[๐-๙\d]{1,2}\.\s*ภารกิจ/.test(s)).length;
+
+    let sectionsToChunk = null;
+    let isHeaderFn = null;
     if (dateSectionsCount >= 5) {
-      const header = /^\s*วันที่\s+[๐-๙\d]+/.test(sections[0]) ? '' : sections.shift();
+      sectionsToChunk = dateSections;
+      isHeaderFn = (s) => /^\s*วันที่\s+[๐-๙\d]+/.test(s);
+    } else if (numberedCount >= 5) {
+      sectionsToChunk = numberedSections;
+      isHeaderFn = (s) => /^\s*[๐-๙\d]{1,2}\.\s*ภารกิจ/.test(s);
+    }
+
+    if (sectionsToChunk && isHeaderFn) {
+      const header = isHeaderFn(sectionsToChunk[0]) ? '' : sectionsToChunk.shift();
       const chunks = [];
-      for (let i = 0; i < sections.length; i += 3) {
-        chunks.push((header ? header + '\n' : '') + sections.slice(i, i + 3).join('\n'));
+      for (let i = 0; i < sectionsToChunk.length; i += 3) {
+        chunks.push((header ? header + '\n' : '') + sectionsToChunk.slice(i, i + 3).join('\n'));
       }
-      console.log(`Parallel chunking long schedule: ${dateSectionsCount} date blocks -> ${chunks.length} parallel AI chunks`);
+      console.log(`Parallel chunking long schedule: ${sectionsToChunk.length} blocks -> ${chunks.length} parallel AI chunks`);
       const chunkResults = await Promise.all(
         chunks.map(chunk => analyzeMissionOrderWithAI(chunk, null, dbMembers, mimeType, true))
       );
@@ -861,12 +874,27 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
       if (parsedObj) {
         if (parsedObj) {
           const rawMissions = Array.isArray(parsedObj.missions) ? parsedObj.missions : [parsedObj];
-          // Ensure every mission with a valid title has a start_date (fallback to todayIso if null)
+          const normalizeIsoYear = (dateStr) => {
+            if (!dateStr || typeof dateStr !== 'string') return dateStr;
+            const match = dateStr.match(/^(\d{4})-(\d{2}-\d{2})$/);
+            if (match) {
+              const yr = parseInt(match[1], 10);
+              if (yr >= 2400) {
+                return `${yr - 543}-${match[2]}`;
+              }
+            }
+            return dateStr;
+          };
+
+          // Ensure every mission with a valid title has a valid CE start_date/end_date
           const validMissions = rawMissions.map(m => {
             if (!m || !m.title || m.title.trim().length === 0) return null;
             if (!m.start_date || m.start_date.includes('-00') || m.start_date === 'null') {
               m.start_date = todayIso;
               m.end_date = todayIso;
+            } else {
+              m.start_date = normalizeIsoYear(m.start_date);
+              m.end_date = m.end_date ? normalizeIsoYear(m.end_date) : m.start_date;
             }
             return m;
           }).filter(Boolean);
@@ -1773,8 +1801,12 @@ export default async function handler(req, res) {
       continue;
     }
 
-    // 1. User Command: Confirming Save (✅ ยืนยันบันทึก / ยืนยัน)
-    if (msgType === 'text' && (event.message.text.includes('ยืนยัน') || event.message.text.includes('บันทึก'))) {
+    // 1. User Command: Confirming Save (✅ ยืนยันบันทึก / ยืนยัน) - strictly short command <= 20 chars
+    const isConfirmCmd = msgType === 'text' && rawText.length <= 20 && !rawText.includes('บันทึกข้อความ') && (
+      /^(?:✅\s*)?(?:ยืนยัน|บันทึก)/i.test(rawText) ||
+      rawText.includes('ยืนยันบันทึก')
+    );
+    if (isConfirmCmd) {
       if (!activeDraft) {
         await replyOrPushLineMessage(replyToken, userId, {
           type: 'text',
@@ -1932,8 +1964,8 @@ export default async function handler(req, res) {
       continue;
     }
 
-    // 2. User Command: Cancel Draft (❌ ยกเลิก)
-    if (msgType === 'text' && event.message.text.includes('ยกเลิก') && !event.message.text.includes('ยกเลิกภารกิจที่')) {
+    // 2. User Command: Cancel Draft (❌ ยกเลิก) - strictly short command <= 20 chars
+    if (msgType === 'text' && rawText.length <= 20 && event.message.text.includes('ยกเลิก') && !event.message.text.includes('ยกเลิกภารกิจที่')) {
       await clearActiveDraft(userId);
       await replyOrPushLineMessage(replyToken, userId, {
         type: 'text',
@@ -2188,12 +2220,22 @@ export default async function handler(req, res) {
     const rawTextTrim = rawText.trim();
 
     // Check if message is a full new mission order (has dates, multi-line meeting/mission details)
-    const hasThaiDatePattern = /(?:วันที่\s*\d{1,2}|\d{1,2}\s*(?:ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)|วันพรุ่งนี้|วันนี้)/i.test(rawTextTrim);
-    const hasMeetingOrderContext = (rawTextTrim.includes('เรียนเชิญ') || rawTextTrim.includes('ขอเชิญ') || rawTextTrim.includes('ประชุม') || rawTextTrim.includes('ระเบียบวาระ') || rawTextTrim.includes('คำสั่ง')) && (rawTextTrim.split('\n').length >= 3 || rawTextTrim.length > 80);
+    const hasThaiDatePattern = /(?:วันที่\s*[:：]?\s*(?:ให้แล้วเสร็จภายใน\s*)?\d{1,2}|\d{1,2}\s*(?:ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)|วันพรุ่งนี้|วันนี้)/i.test(rawTextTrim);
+    const hasMeetingOrderContext = (
+      rawTextTrim.includes('เรียนเชิญ') ||
+      rawTextTrim.includes('ขอเชิญ') ||
+      rawTextTrim.includes('ประชุม') ||
+      rawTextTrim.includes('ระเบียบวาระ') ||
+      rawTextTrim.includes('คำสั่ง') ||
+      rawTextTrim.includes('ภารกิจ:') ||
+      rawTextTrim.includes('สถานที่:') ||
+      rawTextTrim.includes('รายละเอียด:') ||
+      rawTextTrim.includes('กำหนดการ')
+    ) && (rawTextTrim.split('\n').length >= 3 || rawTextTrim.length > 80);
     const isNewMissionOrder = hasThaiDatePattern && hasMeetingOrderContext;
 
-    // Explicit edit command starting keywords (must start with edit prefix, not merely contain "แก้ไข" in body text!)
-    const isExplicitEditCmd = msgType === 'text' && (
+    // Explicit edit command starting keywords (must start with edit prefix, and never match multi-line orders or body text containing "แก้"/"แก้ไข")
+    const isExplicitEditCmd = msgType === 'text' && !isNewMissionOrder && rawTextTrim.split('\n').length <= 3 && (
       /^(?:แก้ไข|แก้ข้อ|แก้ภารกิจ|แก้รายการ|แก้|เปลี่ยนเป็น|เปลี่ยนวันที่|เปลี่ยนชื่อเป็น|เปลี่ยนชื่อ|เปลี่ยน|ปรับปรุงแก้ไข|ปรับเป็น|เพิ่มภารกิจ)(?:\s+|$|:)/i.test(rawTextTrim) ||
       rawTextTrim.startsWith('แก้') ||
       rawTextTrim.startsWith('เปลี่ยน') ||
