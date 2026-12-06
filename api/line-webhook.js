@@ -303,7 +303,147 @@ if (!globalThis.inMemoryDraftStore) {
   globalThis.inMemoryDraftStore = new Map();
 }
 
-const DRAFT_TTL_MS = 15 * 60 * 1000; // 15 minutes TTL for drafts
+const DRAFT_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours safety TTL for drafts
+const AUTO_SAVE_DELAY_MS = 3 * 60 * 1000; // 3 minutes auto-save threshold
+
+async function saveMissionsToSupabase(missionsToSave) {
+  const insertedEvents = [];
+  const confirmWarnings = [];
+
+  for (const mItem of missionsToSave) {
+    const newEvtId = `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const { startTime, endTime, timeWarning } = parseTimeRangeToStartEnd(
+      mItem.start_date,
+      mItem.end_date,
+      mItem.time_str,
+      mItem.all_day
+    );
+    if (timeWarning) confirmWarnings.push(timeWarning);
+
+    const descParts = [];
+    if (mItem.dress_code && mItem.dress_code !== 'ไม่ระบุ' && mItem.dress_code !== 'ชุดอ่อน (กำหนดอัตโนมัติ)') {
+      descParts.push(`👔 การแต่งกาย: ${mItem.dress_code}`);
+    }
+    if (mItem.notes || mItem.description) {
+      descParts.push(mItem.notes || mItem.description);
+    }
+    const descText = descParts.join('\n');
+
+    const isExplicitAllDay = mItem.all_day === true || (!mItem.time_str || mItem.time_str === 'ตลอดวัน' || mItem.time_str.includes('ตลอดวัน'));
+
+    try {
+      const insertPayload = {
+        id: newEvtId,
+        title: mItem.title,
+        start_time: startTime,
+        end_time: endTime,
+        all_day: isExplicitAllDay,
+        category: formatCategoryWithBadge(mItem.category),
+        description: descText,
+        location: mItem.location || '',
+        member_ids: Array.isArray(mItem.member_ids) ? mItem.member_ids : [],
+        alarm_minutes: 1440
+      };
+
+      if (mItem.attachment_url || mItem.url) {
+        insertPayload.attachment_url = mItem.attachment_url || mItem.url;
+      }
+
+      let { error: insertErr } = await supabase.from('events').insert(insertPayload);
+
+      // Fallback if attachment_url or all_day column is not yet in Supabase schema cache
+      if (insertErr && (insertErr.code === 'PGRST204' || insertErr.message?.includes('attachment_url') || insertErr.message?.includes('all_day'))) {
+        const cleanPayload = {
+          id: newEvtId,
+          title: mItem.title,
+          start_time: startTime,
+          end_time: endTime,
+          category: formatCategoryWithBadge(mItem.category),
+          description: descText,
+          location: mItem.location || '',
+          member_ids: Array.isArray(mItem.member_ids) ? mItem.member_ids : [],
+          alarm_minutes: 1440
+        };
+        const fallbackRes = await supabase.from('events').insert(cleanPayload);
+        insertErr = fallbackRes.error;
+      }
+
+      if (insertErr) {
+        console.error('Supabase event insert error:', insertErr);
+      } else {
+        insertedEvents.push(mItem);
+      }
+    } catch (e) {
+      console.error('Failed to insert event into Supabase:', e);
+    }
+  }
+
+  return { insertedEvents, confirmWarnings };
+}
+
+export async function processAutoSaveExpiredDrafts() {
+  let savedDraftsCount = 0;
+  let savedMissionsCount = 0;
+
+  try {
+    const { data: draftRows, error } = await supabase
+      .from('events')
+      .select('id, description')
+      .eq('category', 'DRAFT');
+
+    if (error || !Array.isArray(draftRows) || draftRows.length === 0) {
+      return { savedDraftsCount: 0, savedMissionsCount: 0 };
+    }
+
+    const nowMs = Date.now();
+    for (const row of draftRows) {
+      if (!row?.id?.startsWith('draft_') || !row.description) continue;
+      let draftObj = null;
+      try {
+        draftObj = JSON.parse(row.description);
+      } catch (_) {
+        continue;
+      }
+
+      if (!draftObj || !draftObj.createdAt || (nowMs - draftObj.createdAt < AUTO_SAVE_DELAY_MS)) {
+        continue;
+      }
+
+      const missionsToSave = Array.isArray(draftObj.missions) ? draftObj.missions : [];
+      if (missionsToSave.length === 0) {
+        continue;
+      }
+
+      const targetUserId = row.id.replace(/^draft_/, '');
+      const { insertedEvents, confirmWarnings } = await saveMissionsToSupabase(missionsToSave);
+
+      if (insertedEvents.length > 0) {
+        await clearActiveDraft(targetUserId);
+        savedDraftsCount++;
+        savedMissionsCount += insertedEvents.length;
+
+        let notifyText = `⏰ ครบ 3 นาที — พิราบบันทึกภารกิจให้อัตโนมัติเรียบร้อยครับ (${insertedEvents.length} รายการ)\n\n` + insertedEvents.map((item, idx) => {
+          const dateRangeStr = `${item.start_date}${item.end_date && item.end_date !== item.start_date ? ' ถึง ' + item.end_date : ''}`;
+          const timeStr = item.time_str && item.time_str !== 'ตลอดวัน' ? ' ' + item.time_str : '';
+          return `${idx + 1}. ${item.title} (${dateRangeStr}${timeStr})`;
+        }).join('\n');
+
+        if (confirmWarnings.length > 0) {
+          notifyText += `\n\n${Array.from(new Set(confirmWarnings)).join('\n')}`;
+        }
+
+        await pushLineMessage(targetUserId, {
+          type: 'text',
+          text: notifyText
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Auto-save expired drafts error:', err);
+  }
+
+  return { savedDraftsCount, savedMissionsCount };
+}
 
 async function saveDraft(userId, draftData) {
   if (!userId) return;
@@ -680,6 +820,18 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
   datObj.setUTCDate(datObj.getUTCDate() + 2);
   const datIso = datObj.toISOString().split('T')[0];
 
+  const THAI_WEEKDAYS = ['วันอาทิตย์', 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัสบดี', 'วันศุกร์', 'วันเสาร์'];
+  const todayWeekday = THAI_WEEKDAYS[todayDateObj.getUTCDay()];
+  const upcomingCalendarLines = [];
+  for (let dOffset = 0; dOffset < 14; dOffset++) {
+    const dObj = new Date(todayDateObj);
+    dObj.setUTCDate(dObj.getUTCDate() + dOffset);
+    const dIso = dObj.toISOString().split('T')[0];
+    const dDayName = THAI_WEEKDAYS[dObj.getUTCDay()];
+    upcomingCalendarLines.push(`${dIso} (${dDayName})`);
+  }
+  const upcomingCalendarStr = upcomingCalendarLines.join(', ');
+
   const activeMembersList = Array.isArray(dbMembers) && dbMembers.length > 0
     ? dbMembers
         .filter(m => !m.is_archived && m.status !== 'resigned' && m.status !== 'inactive' && m.status !== 'archived')
@@ -696,8 +848,11 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
   const systemPrompt = `คุณคือ AI เสมียนทหาร สกัดคำสั่งภารกิจตอบกลับเฉพาะ JSON บริสุทธิ์ (ห้ามใส่ markdown codeblock และห้ามใส่คำบรรยายอื่น)
 
 บริบทวันที่ (เวลาไทย ICT / UTC+7):
-- วันนี้: ${todayIso} (พ.ศ. ${cYear + 543})
+- วันนี้: ${todayIso} (${todayWeekday} พ.ศ. ${cYear + 543})
 - พรุ่งนี้: ${tomorrowIso} (พ.ศ. ${cYear + 543})
+- มะรืนนี้: ${datIso} (พ.ศ. ${cYear + 543})
+- ปฏิทิน 14 วันข้างหน้า: ${upcomingCalendarStr}
+- กฎวันนัดใหม่: หากข้อความปฏิเสธวันนี้ (เช่น "วันนี้ไม่มี", "งดวันนี้") แล้วนัดวันใหม่ (เช่น "วันอังคารหน้า") ต้องใช้วันที่นัดใหม่จากปฏิทินด้านบนเป็น start_date เสมอ ห้ามใช้วันที่ถูกปฏิเสธ!
 - มะรืนนี้: ${datIso} (พ.ศ. ${cYear + 543})
 
 กฎการสกัดภารกิจ:
@@ -1451,7 +1606,9 @@ export function parseThaiMissionDates(text) {
     return { start_date: datIso, end_date: datIso };
   }
 
-  if (s.includes('วันนี้')) {
+  const isTodayNegated = /วันนี้\s*(?:ไม่มี|ไม่|งด|ยกเลิก)|(?:ไม่มี|งด|ยกเลิก)\s*วันนี้/i.test(s);
+  const hasSpecificWeekday = /วัน(?:จันทร์|อังคาร|พุธ|พฤหัส|ศุกร์|เสาร์|อาทิตย์)/i.test(s);
+  if (s.includes('วันนี้') && !isTodayNegated && !hasSpecificWeekday) {
     return { start_date: todayIso, end_date: todayIso };
   }
 
@@ -1733,6 +1890,10 @@ export function formatDraftSummaryMessages(draftObj, quickReply = null) {
 
 export default async function handler(req, res) {
   if (req.method === 'GET') {
+    if (req.query?.action === 'auto-save-drafts' || (req.url && req.url.includes('action=auto-save-drafts'))) {
+      const summary = await processAutoSaveExpiredDrafts();
+      return res.status(200).json({ ok: true, ...summary });
+    }
     return res.status(200).send('LINE Webhook Engine Active (เสมียนกองร้อยสายและวิทยุถ่ายทอด)');
   }
 
@@ -1872,76 +2033,7 @@ export default async function handler(req, res) {
         ? activeDraft.missions
         : [activeDraft];
 
-      const insertedEvents = [];
-      const confirmWarnings = [];
-
-      for (const mItem of missionsToSave) {
-        const newEvtId = `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        const { startTime, endTime, timeWarning } = parseTimeRangeToStartEnd(
-          mItem.start_date,
-          mItem.end_date,
-          mItem.time_str,
-          mItem.all_day
-        );
-        if (timeWarning) confirmWarnings.push(timeWarning);
-
-        const descParts = [];
-        if (mItem.dress_code && mItem.dress_code !== 'ไม่ระบุ' && mItem.dress_code !== 'ชุดอ่อน (กำหนดอัตโนมัติ)') {
-          descParts.push(`👔 การแต่งกาย: ${mItem.dress_code}`);
-        }
-        if (mItem.notes || mItem.description) {
-          descParts.push(mItem.notes || mItem.description);
-        }
-        const descText = descParts.join('\n');
-
-        const isExplicitAllDay = mItem.all_day === true || (!mItem.time_str || mItem.time_str === 'ตลอดวัน' || mItem.time_str.includes('ตลอดวัน'));
-
-        try {
-          const insertPayload = {
-            id: newEvtId,
-            title: mItem.title,
-            start_time: startTime,
-            end_time: endTime,
-            all_day: isExplicitAllDay,
-            category: formatCategoryWithBadge(mItem.category),
-            description: descText,
-            location: mItem.location || '',
-            member_ids: Array.isArray(mItem.member_ids) ? mItem.member_ids : [],
-            alarm_minutes: 1440
-          };
-
-          if (mItem.attachment_url || mItem.url) {
-            insertPayload.attachment_url = mItem.attachment_url || mItem.url;
-          }
-
-          let { error: insertErr } = await supabase.from('events').insert(insertPayload);
-
-          // Fallback if attachment_url or all_day column is not yet in Supabase schema cache
-          if (insertErr && (insertErr.code === 'PGRST204' || insertErr.message?.includes('attachment_url') || insertErr.message?.includes('all_day'))) {
-            const cleanPayload = {
-              id: newEvtId,
-              title: mItem.title,
-              start_time: startTime,
-              end_time: endTime,
-              category: formatCategoryWithBadge(mItem.category),
-              description: descText,
-              location: mItem.location || '',
-              member_ids: Array.isArray(mItem.member_ids) ? mItem.member_ids : [],
-              alarm_minutes: 1440
-            };
-            const fallbackRes = await supabase.from('events').insert(cleanPayload);
-            insertErr = fallbackRes.error;
-          }
-
-          if (insertErr) {
-            console.error('Supabase event insert error:', insertErr);
-          } else {
-            insertedEvents.push(mItem);
-          }
-        } catch (e) {
-          console.error('Failed to insert event into Supabase:', e);
-        }
-      }
+      const { insertedEvents, confirmWarnings } = await saveMissionsToSupabase(missionsToSave);
 
       // Clear draft
       await clearActiveDraft(userId);

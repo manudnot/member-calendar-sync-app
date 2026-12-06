@@ -323,3 +323,35 @@ function setupMonthlyCleanupTrigger() {
     
   Logger.log("Monthly Google Drive cleanup trigger created successfully!");
 }
+
+/**
+ * Auto-Save Expired LINE Bot Drafts (Checks every 1 minute via trigger)
+ */
+function autoSaveExpiredDraftsTrigger() {
+  const url = "https://member-calendar-sync-app.vercel.app/api/line-webhook?action=auto-save-drafts";
+  try {
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    Logger.log("Auto-save drafts response: " + res.getContentText());
+  } catch (e) {
+    Logger.log("Auto-save drafts trigger error: " + e.toString());
+  }
+}
+
+/**
+ * Setup 1-Minute Trigger for LINE Bot 3-Minute Auto-Save
+ */
+function setupAutoSaveDraftsTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(t => {
+    if (t.getHandlerFunction() === 'autoSaveExpiredDraftsTrigger') {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+
+  ScriptApp.newTrigger('autoSaveExpiredDraftsTrigger')
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+
+  Logger.log("1-minute LINE auto-save drafts trigger created successfully!");
+}

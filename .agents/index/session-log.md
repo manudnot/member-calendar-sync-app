@@ -1,5 +1,18 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-06
+
+### Version 4.22 - 14-Day Thai Weekday Calendar Context, Negated "วันนี้" Fix & Real 3-Minute Auto-Save Engine
+- **14-Day Thai Weekday Calendar Context (`analyzeMissionOrderWithAI`)**:
+  - Injected today's Thai weekday name and a 14-day Thai weekday lookup table (`2026-12-06 (วันอาทิตย์)` ... `2026-12-19 (วันเสาร์)`) into `systemPrompt`, plus explicit rule ignoring negated dates (`วันนี้ไม่มี`, `งดวันนี้`) in favor of rescheduled weekdays (`วันอังคารหน้า` -> `2026-12-08`).
+- **Fixed Negated `"วันนี้"` Override in `parseThaiMissionDates`**:
+  - Prevented `"วันนี้ไม่มี ... วันอังคารหน้า"` from falsely triggering `s.includes('วันนี้')` and overwriting AI's `2026-12-08` with `todayIso`.
+- **Real 3-Minute Auto-Save & LINE Push Notification**:
+  - Extracted shared `saveMissionsToSupabase` helper and added `processAutoSaveExpiredDrafts` + `GET /api/line-webhook?action=auto-save-drafts` endpoint.
+  - Drafts aged >= 3 minutes are automatically inserted into Supabase `events`, cleared, and pushed back to LINE (`⏰ ครบ 3 นาที — พิราบบันทึกภารกิจให้อัตโนมัติเรียบร้อยครับ...`).
+  - Extended `DRAFT_TTL_MS` to 2 hours and added `autoSaveExpiredDraftsTrigger()` + `setupAutoSaveDraftsTrigger()` in `gas/Code.gs` for 1-minute scheduled execution.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-03
 
 ### Version 4.21 - Strict Command Matching (<=20 Chars), Buddhist Era Year Normalization (2570 -> 2027) & Numbered Mission Chunking
