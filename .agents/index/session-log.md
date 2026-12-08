@@ -1,5 +1,14 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-08
+
+### Version 4.23 - Default Core Member Assignment (นอต, เติร์ธ, จูน)
+- **Default Assignee Rule (`api/line-webhook.js`)**:
+  - Defined `DEFAULT_CORE_MEMBER_IDS = ['mem_manudnot', 'mem_third', 'mem_june']` (`นอต, เติร์ธ, จูน`).
+  - When a LINE mission order does not mention specific staff members (and is not a Royal Mission `904/HMSV`, which defaults to `เวรหมาย`), the bot automatically assigns `นอต, เติร์ธ, จูน` instead of `ไม่ระบุ`.
+  - Added `@all` matching to `matchMemberIds` and preserved specific member matching whenever names are detected in the order.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-06
 
 ### Version 4.22 - 14-Day Thai Weekday Calendar Context, Negated "วันนี้" Fix & Real 3-Minute Auto-Save Engine

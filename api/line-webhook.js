@@ -46,6 +46,8 @@ async function fetchMembersFromSupabase() {
   ];
 }
 
+const DEFAULT_CORE_MEMBER_IDS = ['mem_manudnot', 'mem_third', 'mem_june'];
+
 const MEMBER_DISPLAY_NAMES = {
   'mem_manudnot': 'นอต',
   'mem_third': 'เติร์ธ',
@@ -79,7 +81,7 @@ function matchMemberIds(memberNamesArray, dbMembers = []) {
 
   const isAllRealMembers = memberNamesArray.some(str => {
     const s = String(str).toLowerCase();
-    return s.includes('ทุกคน') || s.includes('สมาชิกทุกคน') || s.includes('ทั้งทีม') || s.includes('กำลังพลทุกคน') || s.includes('ทุกนาย');
+    return s.includes('ทุกคน') || s.includes('สมาชิกทุกคน') || s.includes('ทั้งทีม') || s.includes('กำลังพลทุกคน') || s.includes('ทุกนาย') || s.includes('@all');
   });
 
   if (isAllRealMembers) {
@@ -87,7 +89,7 @@ function matchMemberIds(memberNamesArray, dbMembers = []) {
       .filter(m => m.member_type !== 'virtual' && m.id !== 'mem_wm')
       .map(m => m.id);
     if (realMemberIds.length > 0) return realMemberIds;
-    return ['mem_manudnot', 'mem_third', 'mem_june'];
+    return [...DEFAULT_CORE_MEMBER_IDS];
   }
 
   const ALIAS_MAP = {
@@ -1123,6 +1125,12 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
                   m.member_names = 'เวรหมาย';
                   m.members = ['เวรหมาย'];
                 }
+              }
+
+              // Default to core members (นอต, เติร์ธ, จูน) if no specific member was matched
+              if (!m.member_ids || m.member_ids.length === 0) {
+                m.member_ids = [...DEFAULT_CORE_MEMBER_IDS];
+                m.member_names = formatMemberNamesForDisplay(m.member_ids, dbMembers);
               }
 
               // Verify & Override exact Thai dates if present in normalizedText (e.g. 15 ตุลาคม 2569 -> 2026-10-15)
@@ -2783,7 +2791,12 @@ export default async function handler(req, res) {
         : [analyzedData];
 
       const formattedMissions = rawMissions.map(m => {
-        const memberIds = matchMemberIds(m.members || [], dbMembers);
+        let memberIds = Array.isArray(m.member_ids) && m.member_ids.length > 0
+          ? m.member_ids
+          : matchMemberIds(m.members || [], dbMembers);
+        if (!memberIds || memberIds.length === 0) {
+          memberIds = [...DEFAULT_CORE_MEMBER_IDS];
+        }
         const memberNames = formatMemberNamesForDisplay(memberIds, dbMembers);
 
         return {
