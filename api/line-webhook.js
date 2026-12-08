@@ -48,6 +48,21 @@ async function fetchMembersFromSupabase() {
 
 const DEFAULT_CORE_MEMBER_IDS = ['mem_manudnot', 'mem_third', 'mem_june'];
 
+function getDefaultNonVirtualMemberIds(dbMembers = []) {
+  if (Array.isArray(dbMembers) && dbMembers.length > 0) {
+    const realMemberIds = dbMembers
+      .filter(m => {
+        const isArchived = Boolean(m.is_archived) || m.status === 'resigned' || m.status === 'inactive' || m.status === 'archived';
+        const isVirtual = m.member_type === 'virtual' || m.id === 'mem_wm';
+        return !isArchived && !isVirtual && (m.status === 'active' || !m.status);
+      })
+      .map(m => m.id)
+      .filter(Boolean);
+    if (realMemberIds.length > 0) return realMemberIds;
+  }
+  return [...DEFAULT_CORE_MEMBER_IDS];
+}
+
 const MEMBER_DISPLAY_NAMES = {
   'mem_manudnot': 'นอต',
   'mem_third': 'เติร์ธ',
@@ -85,11 +100,7 @@ function matchMemberIds(memberNamesArray, dbMembers = []) {
   });
 
   if (isAllRealMembers) {
-    const realMemberIds = activeDbMembers
-      .filter(m => m.member_type !== 'virtual' && m.id !== 'mem_wm')
-      .map(m => m.id);
-    if (realMemberIds.length > 0) return realMemberIds;
-    return [...DEFAULT_CORE_MEMBER_IDS];
+    return getDefaultNonVirtualMemberIds(activeDbMembers);
   }
 
   const ALIAS_MAP = {
@@ -1127,9 +1138,9 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
                 }
               }
 
-              // Default to core members (นอต, เติร์ธ, จูน) if no specific member was matched
+              // Default to all active non-virtual members if no specific member was matched
               if (!m.member_ids || m.member_ids.length === 0) {
-                m.member_ids = [...DEFAULT_CORE_MEMBER_IDS];
+                m.member_ids = getDefaultNonVirtualMemberIds(dbMembers);
                 m.member_names = formatMemberNamesForDisplay(m.member_ids, dbMembers);
               }
 
@@ -2795,7 +2806,7 @@ export default async function handler(req, res) {
           ? m.member_ids
           : matchMemberIds(m.members || [], dbMembers);
         if (!memberIds || memberIds.length === 0) {
-          memberIds = [...DEFAULT_CORE_MEMBER_IDS];
+          memberIds = getDefaultNonVirtualMemberIds(dbMembers);
         }
         const memberNames = formatMemberNamesForDisplay(memberIds, dbMembers);
 

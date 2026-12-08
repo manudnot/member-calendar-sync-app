@@ -2,6 +2,12 @@
 
 ## 📅 Session Log: 2026-12-08
 
+### Version 4.24 - Dynamic Non-Virtual Member Default Assignment
+- **Shared Helper `getDefaultNonVirtualMemberIds(dbMembers)` (`api/line-webhook.js`)**:
+  - Dynamically queries active, non-archived, non-virtual members (`member_type !== 'virtual'`, `id !== 'mem_wm'`) from Supabase `members` whenever a LINE mission order does not specify assignees (or uses `@All` / `ทุกคน`).
+  - Preserves specific member matching when names are detected in the order, and preserves `เวรหมาย` (`mem_wm`) for Royal Missions (`904/HMSV`).
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ### Version 4.23 - Default Core Member Assignment (นอต, เติร์ธ, จูน)
 - **Default Assignee Rule (`api/line-webhook.js`)**:
   - Defined `DEFAULT_CORE_MEMBER_IDS = ['mem_manudnot', 'mem_third', 'mem_june']` (`นอต, เติร์ธ, จูน`).
