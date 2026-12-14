@@ -678,7 +678,7 @@ export async function extractTextWithTyphoonOCR(fileBuf, filename = 'document.pd
         'Authorization': `Bearer ${TYPHOON_API_KEY}`
       },
       body: formData,
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(38000)
     });
 
     if (res.ok) {
@@ -2632,24 +2632,26 @@ export default async function handler(req, res) {
       });
       replyTokenUsed = true;
 
+      let ocrFailed = false;
       try {
         const imageBuf = await fetchLineBinary(event.message.id);
         driveUploadPromise = uploadBufferToDrive(imageBuf, `line_img_${event.message.id}.jpg`, 'image/jpeg');
-        ocrText = await extractTextWithTyphoonOCR(imageBuf, 'image.png', 'image/png');
+        ocrText = await extractTextWithTyphoonOCR(imageBuf, 'image.jpg', 'image/jpeg');
         if (ocrText && ocrText.length > 5) {
           analyzedData = await analyzeMissionOrderWithAI(ocrText, null, dbMembers);
-        }
-        if (!analyzedData) {
-          const imageBase64 = imageBuf.toString('base64');
-          analyzedData = await analyzeMissionOrderWithAI(null, imageBase64, dbMembers, 'image/png');
+        } else {
+          ocrFailed = true;
         }
       } catch (err) {
         console.error('Image analysis error:', err);
       }
       if (!analyzedData) {
+        const errMsg = ocrFailed
+          ? '❌ Typhoon OCR ไม่สามารถอ่านข้อความจากรูปภาพนี้ได้ในขณะนี้ (ระบบอาจกำลังโหลดหนักหรือภาพเป็นกราฟิกซับซ้อน)\n\nกรุณาลองส่งใหม่อีกครั้ง หรือพิมพ์ข้อความคำสั่งเข้ามาได้เลยครับ'
+          : '❌ ไม่สามารถวิเคราะห์รูปภาพสั่งการได้ครับ กรุณาลองส่งภาพถ่ายคำสั่งภารกิจที่ชัดเจนอีกครั้ง หรือพิมพ์ข้อความสั่งการเข้ามาได้เลยครับ';
         await deliverLineMessage(replyToken, userId, {
           type: 'text',
-          text: '❌ ไม่สามารถวิเคราะห์รูปภาพสั่งการได้ครับ กรุณาลองส่งภาพถ่ายคำสั่งภารกิจที่ชัดเจนอีกครั้ง หรือพิมพ์ข้อความสั่งการเข้ามาได้เลยครับ'
+          text: errMsg
         }, replyTokenUsed);
         continue;
       }

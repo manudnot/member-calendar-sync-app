@@ -1,5 +1,15 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-14
+
+### Version 4.25 - Prevent Silent Image Timeout & Improve Typhoon OCR Resilience
+- **Removed Invalid `imageBase64` Fallback (`api/line-webhook.js`)**:
+  - Removed the fallback call to `analyzeMissionOrderWithAI(null, imageBase64)` which previously sent images to text-only `typhoon-v2.5-30b-a3b-instruct` (returning HTTP 400 and pushing total execution past Vercel's 60s `maxDuration` when OCR timed out).
+- **Extended Typhoon OCR Timeout & Correct MIME Type**:
+  - Extended `extractTextWithTyphoonOCR` timeout from 25s to **38s** and used `image/jpeg` (`image.jpg`) for LINE image downloads.
+  - Ensures the bot always delivers a clear push notification back to LINE within Vercel's 60s limit even if Typhoon OCR experiences transient server overload.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-08
 
 ### Version 4.24 - Dynamic Non-Virtual Member Default Assignment
