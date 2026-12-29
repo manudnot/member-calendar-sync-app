@@ -1,5 +1,17 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-29
+
+### Version 4.26 - End-to-End 52s Time Budget for Image/File Pipeline & Multi-Day Official Memo Preservation
+- **End-to-End Time Budget (`api/line-webhook.js`)**:
+  - Added `budgetMs` parameter to `analyzeMissionOrderWithAI` and passed `remainingBudgetMs = Math.max(12000, 52000 - elapsed)` from `msgType === 'image'` and `msgType === 'file'` handlers.
+  - Prevents combined OCR + AI latency from exceeding Vercel's 60s `maxDuration` and hanging silently without replying to LINE (verified at 52.02s total when Typhoon Chat timed out).
+- **Streamlined Token Scaling**:
+  - Tuned `targetMaxTokens` to `1800` for medium multi-mission texts (and `3500` for huge monthly schedules) with concise `notes` guidance.
+- **Preserved Multi-Day Schedules in Official Memos (`บันทึกข้อความ`)**:
+  - Restricted `isOfficialMemo` Section 1 date override to single-mission/missing-date cases only, and restricted `isMemoDoc` deduplication to same-day tasks (`uniqueMemoDates.size <= 1`), preserving separate rehearsal/event dates across official memos.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-14
 
 ### Version 4.25 - Prevent Silent Image Timeout & Improve Typhoon OCR Resilience

@@ -783,7 +783,7 @@ export function normalizeThaiDocumentText(str) {
   return s;
 }
 
-export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg', skipChunking = false) {
+export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg', skipChunking = false, budgetMs = 50000) {
   if (!skipChunking && !imageBase64 && text) {
     const dateSections = text.split(/(?=^\s*วันที่\s+[๐-๙\d]+)/m).filter(s => s.trim());
     const dateSectionsCount = dateSections.filter(s => /^\s*วันที่\s+[๐-๙\d]+/.test(s)).length;
@@ -808,7 +808,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
       }
       console.log(`Parallel chunking long schedule: ${sectionsToChunk.length} blocks -> ${chunks.length} parallel AI chunks`);
       const chunkResults = await Promise.all(
-        chunks.map(chunk => analyzeMissionOrderWithAI(chunk, null, dbMembers, mimeType, true))
+        chunks.map(chunk => analyzeMissionOrderWithAI(chunk, null, dbMembers, mimeType, true, budgetMs))
       );
       const combinedMissions = chunkResults.flatMap(r => r?.missions || []);
       if (combinedMissions.length > 0) {
@@ -882,7 +882,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
    - "🟣 งานกองพัน" (งานพัฒนา, ซ่อมบำรุง, สวัสดิการ, พ่นยุง)
    - "🌸 กิจกรรมพิเศษ" (งานเลี้ยง, กิจกรรมสันทนาการ)
 4. location: สถานที่ปฏิบัติงานหรือระบบประชุม (เช่น "ห้องประชุม กจสท.สส." หรือ "Zoom")
-5. notes: รายละเอียดสำคัญ คำชี้แจง วาระการประชุม หรือลิงก์การประชุม
+5. notes: รายละเอียดสำคัญ คำชี้แจง วาระการประชุม หรือลิงก์การประชุม (หากมีหลายภารกิจ ให้สรุป notes กระชับ 1-2 ประโยคต่อรายการ)
 6. members: สกัดเฉพาะชื่อบุคคลที่มีในข้อความและตรงกับฐานข้อมูล: [${activeMembersList}] หากเป็นภารกิจหมาย (904/HMSV) ให้ members: ["เวรหมาย"] เสมอ
 7. หากเป็นคำสั่งหลายวัน/หลายรายการ หรือตารางหมายประจำเดือน: ต้องสกัดแยก 1 วัตถุในอาร์เรย์ missions ต่อ 1 รายการภารกิจ ห้ามสรุปรวมกันเด็ดขาด
 
@@ -930,9 +930,10 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
 
       const dateMentionCount = (normalizedText || '').match(/วันที่\s*\d+|\d{1,2}\s*(?:ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?)/g)?.length || 0;
       const isMultiMissionSchedule = Boolean((normalizedText && normalizedText.length > 800) || dateMentionCount >= 3);
-      const targetMaxTokens = isMultiMissionSchedule ? 4000 : 1000;
-      const primaryTimeoutMs = isMultiMissionSchedule ? 50000 : 35000;
-      const totalBudgetMs = 52000;
+      const isHugeMonthlySchedule = Boolean(dateMentionCount >= 8 || (normalizedText && normalizedText.length > 2600));
+      const targetMaxTokens = isHugeMonthlySchedule ? 3500 : (isMultiMissionSchedule ? 1800 : 1000);
+      const totalBudgetMs = Math.max(12000, Math.min(52000, budgetMs || 50000));
+      const primaryTimeoutMs = Math.min(isMultiMissionSchedule ? 45000 : 35000, totalBudgetMs);
       const aiStartMs = Date.now();
 
       const parseMissionsJsonSafely = (rawText) => {
@@ -1154,13 +1155,15 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
               ));
 
               if (isOfficialMemo) {
-                // For official memos, look specifically for Section 1 date (ข้อ ๑.) rather than top header creation date
-                const sec1Match = normalizedText.match(/(?:ข้อ\s*๑|๑\.)[\s\S]{1,400}?(?:ในวัน|วันที่|เมื่อวัน)?\s*([๐-๙\d]{1,2})\s*(ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)\s*([๐-๙\d]{2,4})?/i);
-                if (sec1Match) {
-                  const sec1Dates = parseThaiMissionDates(sec1Match[0]);
-                  if (sec1Dates && sec1Dates.start_date) {
-                    m.start_date = sec1Dates.start_date;
-                    m.end_date = sec1Dates.end_date || sec1Dates.start_date;
+                // Only override date from Section 1 if single mission or start_date is missing
+                if (validMissions.length === 1 || !m.start_date) {
+                  const sec1Match = normalizedText.match(/(?:ข้อ\s*๑|๑\.)[\s\S]{1,400}?(?:ในวัน|วันที่|เมื่อวัน)?\s*([๐-๙\d]{1,2})\s*(ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)\s*([๐-๙\d]{2,4})?/i);
+                  if (sec1Match) {
+                    const sec1Dates = parseThaiMissionDates(sec1Match[0]);
+                    if (sec1Dates && sec1Dates.start_date) {
+                      m.start_date = sec1Dates.start_date;
+                      m.end_date = sec1Dates.end_date || sec1Dates.start_date;
+                    }
                   }
                 }
               } else {
@@ -1190,7 +1193,8 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
               normalizedText.includes('เสนาสนเทศ')
             ));
 
-            if (isMemoDoc && validMissions.length > 1) {
+            const uniqueMemoDates = new Set(validMissions.map(m => m.start_date).filter(Boolean));
+            if (isMemoDoc && validMissions.length > 1 && uniqueMemoDates.size <= 1) {
               const mainMemoMission = validMissions.find(m => m.title && (m.title.includes('เสนาสนเทศ') || m.title.includes('พบปะกำลังพล') || m.title.includes('ประชุม'))) || validMissions[0];
               if (mainMemoMission) {
                 const prepTasks = validMissions.filter(m => m !== mainMemoMission);
@@ -2632,13 +2636,15 @@ export default async function handler(req, res) {
       });
       replyTokenUsed = true;
 
+      const imageStartMs = Date.now();
       let ocrFailed = false;
       try {
         const imageBuf = await fetchLineBinary(event.message.id);
         driveUploadPromise = uploadBufferToDrive(imageBuf, `line_img_${event.message.id}.jpg`, 'image/jpeg');
         ocrText = await extractTextWithTyphoonOCR(imageBuf, 'image.jpg', 'image/jpeg');
         if (ocrText && ocrText.length > 5) {
-          analyzedData = await analyzeMissionOrderWithAI(ocrText, null, dbMembers);
+          const remainingBudgetMs = Math.max(12000, 52000 - (Date.now() - imageStartMs));
+          analyzedData = await analyzeMissionOrderWithAI(ocrText, null, dbMembers, 'image/jpeg', false, remainingBudgetMs);
         } else {
           ocrFailed = true;
         }
@@ -2666,6 +2672,7 @@ export default async function handler(req, res) {
       });
       replyTokenUsed = true;
 
+      const fileStartMs = Date.now();
       let fileBuf = null;
       try {
         fileBuf = await fetchLineBinary(event.message.id);
@@ -2745,7 +2752,8 @@ export default async function handler(req, res) {
 
       if (!analyzedData && ocrText && ocrText.length > 5) {
         try {
-          analyzedData = await analyzeMissionOrderWithAI(ocrText, null, dbMembers);
+          const remainingBudgetMs = Math.max(12000, 52000 - (Date.now() - fileStartMs));
+          analyzedData = await analyzeMissionOrderWithAI(ocrText, null, dbMembers, 'application/pdf', false, remainingBudgetMs);
         } catch (aiErr) {
           console.error('AI analysis error:', aiErr);
           await deliverLineMessage(replyToken, userId, {
