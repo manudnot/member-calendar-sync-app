@@ -1306,6 +1306,7 @@ export default function App() {
         onClose={() => setIsMissionModalOpen(false)}
         editingEvent={editingEvent}
         members={members}
+        events={events}
         categories={categories}
         onAddCategory={handleAddCategory}
         onSaveEvent={handleSaveEvent}

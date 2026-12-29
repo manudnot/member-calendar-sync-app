@@ -1,5 +1,19 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-29 (Update 2)
+
+### Version 4.27 - Dynamic Member Name Display, Busy-Member Filtering (LINE) & Conflict Alert + Default Non-Virtual (Web)
+- **Fixed Raw `mem_xxx` Display in LINE Draft Summaries (`api/line-webhook.js`)**:
+  - Updated `formatDraftSummaryMessage` and `formatDraftSummaryMessages` to accept and pass `dbMembers` to `formatMemberNamesForDisplay`, ensuring newly added members (e.g. `บีม` / `mem_1798433346028`) always display their real nickname instead of raw IDs.
+- **LINE Bot Busy-Member Auto-Removal (`filterBusyMembersForMissions`)**:
+  - Queries overlapping non-draft Supabase events for each draft mission's date range (`start_date..end_date`) and automatically removes any member who already has an event on that date.
+- **Web App Conflict Alert & Default Non-Virtual Assignment (`src/App.jsx`, `src/components/Scheduler/MissionModal.jsx`)**:
+  - Passed `events` into `MissionModal`. Ticking a member who already has an overlapping event on the selected date(s) triggers a `window.alert` warning with the conflicting event title(s) while still allowing selection.
+  - When saving a mission on Web with no members selected (`selectedMembers.length === 0`), defaults to all active non-virtual members who are free on the selected date(s).
+- **Supabase Virtual Members Added**:
+  - Added `ร.ต. สุชาติ หงษ์ศิริ (ชาติ)`, `ร.ท. วิทยา ศรีถาวร (วิท)`, and `ร.ต. วีระชัย สุภากุล (เซา)` as active virtual members.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-29
 
 ### Version 4.26 - End-to-End 52s Time Budget for Image/File Pipeline & Multi-Day Official Memo Preservation

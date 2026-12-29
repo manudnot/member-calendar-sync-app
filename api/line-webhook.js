@@ -63,6 +63,61 @@ function getDefaultNonVirtualMemberIds(dbMembers = []) {
   return [...DEFAULT_CORE_MEMBER_IDS];
 }
 
+function toIctDateStr(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 7 * 3600 * 1000).toISOString().split('T')[0];
+}
+
+export async function filterBusyMembersForMissions(missions = [], dbMembers = []) {
+  if (!Array.isArray(missions) || missions.length === 0) return missions;
+  const dates = missions.flatMap(m => [m.start_date, m.end_date || m.start_date]).filter(Boolean).sort();
+  if (dates.length === 0) return missions;
+
+  const minStartIso = new Date(`${dates[0]}T00:00:00+07:00`).toISOString();
+  const maxEndIso = new Date(`${dates[dates.length - 1]}T23:59:59+07:00`).toISOString();
+
+  try {
+    const { data: existingEvents, error } = await supabase
+      .from('events')
+      .select('id, title, start_time, end_time, member_ids, category')
+      .neq('category', 'DRAFT')
+      .lte('start_time', maxEndIso)
+      .gte('end_time', minStartIso);
+
+    if (error || !Array.isArray(existingEvents) || existingEvents.length === 0) {
+      return missions;
+    }
+
+    for (const m of missions) {
+      if (!Array.isArray(m.member_ids) || m.member_ids.length === 0) continue;
+      const mStart = m.start_date;
+      const mEnd = m.end_date || m.start_date;
+      if (!mStart) continue;
+
+      const busyMemberIds = new Set();
+      for (const evt of existingEvents) {
+        if (!Array.isArray(evt.member_ids) || evt.member_ids.length === 0) continue;
+        const evtStart = toIctDateStr(evt.start_time);
+        const evtEnd = toIctDateStr(evt.end_time) || evtStart;
+        if (evtStart && evtStart <= mEnd && evtEnd >= mStart) {
+          evt.member_ids.forEach(id => busyMemberIds.add(id));
+        }
+      }
+
+      if (busyMemberIds.size > 0) {
+        const filteredIds = m.member_ids.filter(id => !busyMemberIds.has(id));
+        m.member_ids = filteredIds;
+        m.member_names = formatMemberNamesForDisplay(filteredIds, dbMembers);
+      }
+    }
+  } catch (err) {
+    console.warn('filterBusyMembersForMissions notice:', err?.message || err);
+  }
+  return missions;
+}
+
 const MEMBER_DISPLAY_NAMES = {
   'mem_manudnot': 'นอต',
   'mem_third': 'เติร์ธ',
@@ -1809,12 +1864,19 @@ export function parseRosterUpdatesByDate(text, dbMembers = []) {
   return updates;
 }
 
-export function formatDraftSummaryMessage(draftObj) {
+export function formatDraftSummaryMessage(draftObj, dbMembers = []) {
   const missions = Array.isArray(draftObj.missions) && draftObj.missions.length > 0
     ? draftObj.missions
     : [draftObj];
 
   const BADGES = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+  const resolveMemberDisplay = (item) => {
+    if (Array.isArray(dbMembers) && dbMembers.length > 0) {
+      return formatMemberNamesForDisplay(item.member_ids, dbMembers) || item.member_names || 'ไม่ระบุ';
+    }
+    return item.member_names || formatMemberNamesForDisplay(item.member_ids, []) || 'ไม่ระบุ';
+  };
 
   const formatDressCodeLine = (dc) => {
     if (!dc || dc === 'ไม่ระบุ' || dc === 'null' || dc.includes('กำหนดอัตโนมัติ')) return '';
@@ -1834,7 +1896,7 @@ export function formatDraftSummaryMessage(draftObj) {
 
   if (missions.length === 1) {
     const item = missions[0];
-    const memberDisplayStr = formatMemberNamesForDisplay(item.member_ids, []) || item.member_names || 'ไม่ระบุ';
+    const memberDisplayStr = resolveMemberDisplay(item);
     const dateStr = `${item.start_date}${item.end_date && item.end_date !== item.start_date ? ' ถึง ' + item.end_date : ''} (${item.time_str || 'ตลอดวัน'})`;
     const catBadge = formatCategoryWithBadge(item.category);
     const dressLine = formatDressCodeLine(item.dress_code);
@@ -1854,7 +1916,7 @@ ${dateStr}
   }
 
   const itemsText = missions.map((item, idx) => {
-    const memberDisplayStr = formatMemberNamesForDisplay(item.member_ids, []) || item.member_names || 'ไม่ระบุ';
+    const memberDisplayStr = resolveMemberDisplay(item);
     const badge = BADGES[idx] || `${idx + 1}️⃣`;
     const dateStr = `${item.start_date}${item.end_date && item.end_date !== item.start_date ? ' ถึง ' + item.end_date : ''} (${item.time_str || 'ตลอดวัน'})`;
     const catBadge = formatCategoryWithBadge(item.category);
@@ -1870,8 +1932,8 @@ ${dateStr}
   return `📋 สรุปร่างภารกิจ (${missions.length} รายการ):\n\n${itemsText}\n\n⏱️ บันทึกให้อัตโนมัติใน 3 นาที`;
 }
 
-export function formatDraftSummaryMessages(draftObj, quickReply = null) {
-  const fullText = formatDraftSummaryMessage(draftObj);
+export function formatDraftSummaryMessages(draftObj, quickReply = null, dbMembers = []) {
+  const fullText = formatDraftSummaryMessage(draftObj, dbMembers);
   const MAX_BUBBLE_CHARS = 4500;
   if (fullText.length <= MAX_BUBBLE_CHARS) {
     const msg = { type: 'text', text: fullText };
@@ -2125,7 +2187,7 @@ export default async function handler(req, res) {
         await replyOrPushLineMessage(replyToken, userId, [
           {
             type: 'text',
-            text: `🗑️ ลบภารกิจข้อ ${delStr} ออกจากร่างเรียบร้อยแล้วครับ! โปรดตรวจสอบภารกิจที่เหลือ:\n\n` + formatDraftSummaryMessage(activeDraft),
+            text: `🗑️ ลบภารกิจข้อ ${delStr} ออกจากร่างเรียบร้อยแล้วครับ! โปรดตรวจสอบภารกิจที่เหลือ:\n\n` + formatDraftSummaryMessage(activeDraft, dbMembers),
             quickReply: {
               items: [
                 {
@@ -2174,7 +2236,7 @@ export default async function handler(req, res) {
             await replyOrPushLineMessage(replyToken, userId, [
               {
                 type: 'text',
-                text: `🔄 อัปเดตรายชื่อผู้รับผิดชอบตามวันที่ในร่างภารกิจสำเร็จแล้ว (${updatedCount} รายการ)! โปรดตรวจสอบความถูกต้อง:\n\n` + formatDraftSummaryMessage(activeDraft),
+                text: `🔄 อัปเดตรายชื่อผู้รับผิดชอบตามวันที่ในร่างภารกิจสำเร็จแล้ว (${updatedCount} รายการ)! โปรดตรวจสอบความถูกต้อง:\n\n` + formatDraftSummaryMessage(activeDraft, dbMembers),
                 quickReply: {
                   items: [
                     {
@@ -2602,7 +2664,7 @@ export default async function handler(req, res) {
       await replyOrPushLineMessage(replyToken, userId, [
         {
           type: 'text',
-          text: '🔄 แก้ไขข้อมูลร่างตามคำสั่งสำเร็จแล้ว! โปรดตรวจสอบความถูกต้องใหม่:\n\n' + formatDraftSummaryMessage(activeDraft),
+          text: '🔄 แก้ไขข้อมูลร่างตามคำสั่งสำเร็จแล้ว! โปรดตรวจสอบความถูกต้องใหม่:\n\n' + formatDraftSummaryMessage(activeDraft, dbMembers),
           quickReply: {
             items: [
               {
@@ -2838,6 +2900,9 @@ export default async function handler(req, res) {
         };
       });
 
+      // Remove members who already have an existing event on that mission's date(s)
+      await filterBusyMembersForMissions(formattedMissions, dbMembers);
+
       const newDraft = {
         missions: formattedMissions
       };
@@ -2860,7 +2925,7 @@ export default async function handler(req, res) {
               action: { type: 'message', label: '❌ ยกเลิก', text: '❌ ยกเลิก' }
             }
           ]
-        }),
+        }, dbMembers),
         replyTokenUsed
       );
     }

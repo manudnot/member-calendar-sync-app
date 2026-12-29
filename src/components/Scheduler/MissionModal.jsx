@@ -221,6 +221,7 @@ export default function MissionModal({
   onClose,
   editingEvent,
   members,
+  events = [],
   categories = [],
   onAddCategory,
   onSaveEvent,
@@ -426,10 +427,32 @@ export default function MissionModal({
 
   const repeatOptions = getRepeatOptionsForDate(startDate);
 
+  const getBusyEventsForMember = (memId, targetStartStr, targetEndStr) => {
+    if (!Array.isArray(events) || !targetStartStr) return [];
+    const rangeEnd = targetEndStr || targetStartStr;
+    return events.filter(evt => {
+      if (!evt || evt.category === 'DRAFT') return false;
+      if (editingEvent && evt.id === editingEvent.id) return false;
+      if (!Array.isArray(evt.member_ids) || !evt.member_ids.includes(memId)) return false;
+      const evtStart = getLocalDateStr(evt.start_time);
+      const evtEnd = evt.end_time ? getLocalDateStr(evt.end_time) : evtStart;
+      if (!evtStart) return false;
+      return evtStart <= rangeEnd && evtEnd >= targetStartStr;
+    });
+  };
+
   const handleToggleMember = (memId) => {
     if (selectedMembers.includes(memId)) {
       setSelectedMembers(selectedMembers.filter(id => id !== memId));
     } else {
+      const busyEvents = getBusyEventsForMember(memId, startDate, endDate || startDate);
+      if (busyEvents.length > 0) {
+        const memObj = (members || []).find(m => m.id === memId);
+        const memLabel = memObj?.nickname || memObj?.name || memId;
+        const dateLabel = endDate && endDate !== startDate ? `${startDate} - ${endDate}` : startDate;
+        const titlesList = busyEvents.slice(0, 3).map(e => `• ${e.title}`).join('\n');
+        window.alert(`⚠️ ${memLabel} มีภารกิจในวันที่ ${dateLabel} อยู่แล้ว:\n${titlesList}`);
+      }
       setSelectedMembers([...selectedMembers, memId]);
     }
   };
@@ -571,6 +594,18 @@ export default function MissionModal({
       activeCategories.find(c => (c.color || c.hex || '').toLowerCase() === color.toLowerCase()) || 
       activeCategories[0];
 
+    let finalMemberIds = selectedMembers;
+    if (!finalMemberIds || finalMemberIds.length === 0) {
+      finalMemberIds = (members || [])
+        .filter(m => {
+          const isArchived = Boolean(m.is_archived) || m.status === 'resigned' || m.status === 'inactive' || m.status === 'archived';
+          const isVirtual = m.member_type === 'virtual' || m.id === 'mem_wm';
+          if (isArchived || isVirtual) return false;
+          return getBusyEventsForMember(m.id, startDate, endDate || startDate).length === 0;
+        })
+        .map(m => m.id);
+    }
+
     const payload = {
       id: editingEvent ? editingEvent.id : `evt_${Date.now()}`,
       title,
@@ -593,7 +628,7 @@ export default function MissionModal({
       location,
       url,
       description,
-      member_ids: selectedMembers
+      member_ids: finalMemberIds
     };
 
     onSaveEvent(payload);
