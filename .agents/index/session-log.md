@@ -1,5 +1,12 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-30 (Update 2)
+
+### Version 4.29 - Auto-Include New Supabase Members in Web Calendar Filter (`visibleMemberIds`)
+- **Fixed Hidden Events for Newly Added Members (`src/App.jsx`)**:
+  - Updated the Supabase members `useEffect` to automatically append newly fetched member IDs (e.g. `mem_wit`, `mem_chart`, `mem_sao`, `mem_1798433346028`) into `visibleMemberIds` so their assigned events appear immediately on load without requiring manual "Select All".
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-30
 
 ### Version 4.28 - Dual-AI Hybrid Support (OpenTyphoon Primary + Ubuntu/Tailscale Local AI Fallback)

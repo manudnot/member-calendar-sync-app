@@ -256,6 +256,13 @@ export default function App() {
               };
             });
           });
+
+          // Automatically include newly loaded Supabase members in visibleMemberIds
+          setVisibleMemberIds(prev => {
+            const existingSet = new Set(prev);
+            const newIds = cleanSupaMembers.map(m => m.id).filter(id => id && !existingSet.has(id));
+            return newIds.length > 0 ? [...prev, ...newIds] : prev;
+          });
         } else if (memErr) {
           console.warn('Supabase members fetch error:', memErr);
           setToast({ message: '❌ ไม่สามารถเชื่อมต่อตารางกำลังพลจาก Supabase PostgreSQL ได้', type: 'error' });
