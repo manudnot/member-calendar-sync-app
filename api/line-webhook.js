@@ -864,6 +864,13 @@ export function normalizeThaiDocumentText(str) {
   if (!str) return '';
   const thaiNumerals = ['๐', '๑', '๒', '๓', '๔', '๕', '๖', '๗', '๘', '๙'];
   let s = String(str);
+  // Convert HTML table/line tags from OCR into clean readable text
+  s = s
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/t[dh]>/gi, ' | ')
+    .replace(/<\/tr>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ');
   for (let i = 0; i < 10; i++) {
     s = s.replaceAll(thaiNumerals[i], String(i));
   }
@@ -979,10 +986,10 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
    - "🟤 ภารกิจการฝึก" (นฝ., การฝึกทหาร, ฝึกประจำปี)
    - "🟣 งานกองพัน" (งานพัฒนา, ซ่อมบำรุง, สวัสดิการ, พ่นยุง)
    - "🌸 กิจกรรมพิเศษ" (งานเลี้ยง, กิจกรรมสันทนาการ)
-4. location: สถานที่ปฏิบัติงานหรือระบบประชุม (เช่น "ห้องประชุม กจสท.สส." หรือ "Zoom")
+4. location: สถานที่ปฏิบัติงานจริงที่มีในข้อความเท่านั้น (ถ้าไม่มีในข้อความให้ใส่ null ห้ามนำสถานที่ตัวอย่างมาใส่เองเด็ดขาด!)
 5. notes: รายละเอียดสำคัญ คำชี้แจง วาระการประชุม หรือลิงก์การประชุม (หากมีหลายภารกิจ ให้สรุป notes กระชับ 1-2 ประโยคต่อรายการ)
-6. members: สกัดเฉพาะชื่อบุคคลที่มีในข้อความและตรงกับฐานข้อมูล: [${activeMembersList}] หากเป็นภารกิจหมาย (904/HMSV) ให้ members: ["เวรหมาย"] เสมอ
-7. หากเป็นคำสั่งหลายวัน/หลายรายการ หรือตารางหมายประจำเดือน: ต้องสกัดแยก 1 วัตถุในอาร์เรย์ missions ต่อ 1 รายการภารกิจ ห้ามสรุปรวมกันเด็ดขาด
+6. members: สกัดเฉพาะชื่อบุคคลที่ปรากฏอยู่ในข้อความคำสั่งจริงและตรงกับฐานข้อมูล: [${activeMembersList}] หากไม่มีชื่อบุคคลในข้อความให้ส่ง "members": [] เสมอ (ห้ามเดาหรือหยิบชื่อจากฐานข้อมูลมาใส่เองเด็ดขาด!) หากเป็นภารกิจหมาย (904/HMSV) ให้ members: ["เวรหมาย"] เสมอ
+7. หากเป็นคำสั่งหลายวัน/หลายรายการ ตารางหมายประจำเดือน หรือตารางปฏิทิน 12 เดือน (เช่น ปฏิทินจ่ายเงินเดือน): ต้องสกัดแยก 1 วัตถุในอาร์เรย์ missions ต่อ 1 วันที่ในตาราง (เช่น ชื่อ "จ่ายเงินเดือนทหารกองประจำการ", all_day: true, category: "🟣 งานกองพัน", location: null, notes: null) ห้ามสรุปรวมกัน และห้ามใช้วันที่ออกหนังสือ ("ลงวันที่ ...") ท้ายภาพมาเป็นวันภารกิจ!
 
 โครงสร้าง JSON:
 {
@@ -1162,7 +1169,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
                 temperature: 0.1,
                 max_tokens: targetMaxTokens
               }),
-              signal: AbortSignal.timeout(Math.min(28000, remainingMs))
+              signal: AbortSignal.timeout(Math.min(40000, remainingMs))
             });
             if (localRes.ok) {
               const localData = await localRes.json();
@@ -1219,7 +1226,24 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
 
             validMissions.forEach(m => {
               const rawMembers = Array.isArray(m.members) ? m.members : [];
-              const matchedMemberIds = matchMemberIds(rawMembers, dbMembers);
+              let matchedMemberIds = matchMemberIds(rawMembers, dbMembers);
+
+              // Anti-hallucination guard: ensure AI-extracted members actually appear in input text (unless @All / ทุกคน)
+              const hasAllKeyword = /(@all|ทุกคน|ทั้งทีม|ทุกนาย)/i.test(normalizedText || '');
+              if (!hasAllKeyword && matchedMemberIds.length > 0 && normalizedText) {
+                matchedMemberIds = matchedMemberIds.filter(id => {
+                  if (id === 'mem_wm') return true;
+                  const memObj = dbMembers.find(x => x.id === id);
+                  const tokens = [
+                    memObj?.nickname,
+                    memObj?.name,
+                    memObj?.first_name,
+                    memObj?.last_name,
+                    MEMBER_DISPLAY_NAMES[id]
+                  ].filter(t => t && t.length >= 2);
+                  return tokens.some(tok => normalizedText.includes(tok));
+                });
+              }
 
               // Strip assigned member names/nicknames/ranks if prepended in title
               if (m.title && dbMembers.length > 0) {

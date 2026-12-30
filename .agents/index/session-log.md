@@ -1,5 +1,16 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-30 (Update 3)
+
+### Version 4.30 - OCR HTML Table Cleanup & Anti-Hallucination Member Guard
+- **Clean `<table>` Parsing (`normalizeThaiDocumentText`)**:
+  - Converts HTML table tags (`<tr>`, `<td>`, `<br/>`) returned by `typhoon-ocr` into clean pipe-separated lines before sending to LLM.
+- **Anti-Hallucination Guard & Prompt Hardening (`analyzeMissionOrderWithAI`)**:
+  - Added explicit prompt constraints forbidding `qwen2.5:7b` from copying example locations (`ห้องประชุม กจสท.สส.`) or picking database members not present in the input text.
+  - Added post-processing verification ensuring any AI-matched member name actually appears in the normalized input text (unless `@All`/`ทุกคน` or Royal Mission `เวรหมาย`).
+  - Expanded `LOCAL_AI Chat` timeout cap from 28s to `Math.min(40000, remainingMs)`.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-30 (Update 2)
 
 ### Version 4.29 - Auto-Include New Supabase Members in Web Calendar Filter (`visibleMemberIds`)
