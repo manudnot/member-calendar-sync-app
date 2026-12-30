@@ -889,6 +889,7 @@ export function normalizeThaiDocumentText(str) {
 }
 
 export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMembers = [], mimeType = 'image/jpeg', skipChunking = false, budgetMs = 50000) {
+  const fnEntryMs = Date.now();
   if (!skipChunking && !imageBase64 && text) {
     const dateSections = text.split(/(?=^\s*วันที่\s+[๐-๙\d]+)/m).filter(s => s.trim());
     const dateSectionsCount = dateSections.filter(s => /^\s*วันที่\s+[๐-๙\d]+/.test(s)).length;
@@ -918,6 +919,29 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
       const combinedMissions = chunkResults.flatMap(r => r?.missions || []);
       if (combinedMissions.length > 0) {
         return { missions: combinedMissions };
+      }
+      budgetMs = Math.max(0, budgetMs - (Date.now() - fnEntryMs));
+      if (budgetMs < 8000) return null;
+    } else {
+      // Calendar-table chunking (e.g., 12-month salary table with pipe-separated Thai dates)
+      const cleanedForCal = normalizeThaiDocumentText(text);
+      const calDates = cleanedForCal.match(/\b\d{1,2}\s+(?:ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?)\s+\d{4}\b/g);
+      if (calDates && calDates.length >= 6) {
+        const titleLine = cleanedForCal.split('\n').slice(0, 2).join(' ').trim();
+        const chunks = [];
+        for (let i = 0; i < calDates.length; i += 4) {
+          chunks.push(`${titleLine}\nวันที่ในตาราง: ${calDates.slice(i, i + 4).join(' | ')}`);
+        }
+        console.log(`Parallel chunking calendar table: ${calDates.length} dates -> ${chunks.length} parallel AI chunks`);
+        const chunkResults = await Promise.all(
+          chunks.map(chunk => analyzeMissionOrderWithAI(chunk, null, dbMembers, mimeType, true, budgetMs))
+        );
+        const combinedMissions = chunkResults.flatMap(r => r?.missions || []);
+        if (combinedMissions.length > 0) {
+          return { missions: combinedMissions };
+        }
+        budgetMs = Math.max(0, budgetMs - (Date.now() - fnEntryMs));
+        if (budgetMs < 8000) return null;
       }
     }
   }
@@ -1157,6 +1181,23 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
         if (remainingMs >= 8000) {
           try {
             console.log(`Falling back to LOCAL_AI Chat (${LOCAL_AI_CHAT_MODEL}) with ${remainingMs}ms remaining...`);
+            const shortMemberNames = Array.isArray(dbMembers) && dbMembers.length > 0
+              ? dbMembers.filter(m => !m.is_archived && m.status !== 'resigned' && m.status !== 'inactive').map(m => m.nickname || m.name).filter(Boolean).join(', ')
+              : 'นอต, เติร์ธ, จูน, บีม, ตั้ม, ชาติ, วิท, เซา, เอก, เก่ง, เวรหมาย';
+            const compactPrompt = `สกัดคำสั่งภารกิจเป็น JSON บริสุทธิ์เท่านั้น (ห้าม markdown):
+วันนี้: ${todayIso} (${todayWeekday} พ.ศ. ${cYear + 543})
+ปฏิทิน: ${upcomingCalendarStr}
+สมาชิก: [${shortMemberNames}] (ถ้าไม่มีชื่อคนในข้อความให้ส่ง [])
+กฎ: แปลง พ.ศ. เป็น ค.ศ. (-543), 1 รายการต่อ 1 วันที่, ถ้าเป็นตารางเงินเดือนให้ category="🟣 งานกองพัน", all_day=true, location=null
+JSON: {"missions":[{"title":"...","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","time_str":"HH:MM หรือ ตลอดวัน","all_day":true,"category":"🟢 ประชุม|🔴 ภารกิจหน่วย|🟡 ภารกิจหมาย|🟤 ภารกิจการฝึก|🟣 งานกองพัน","location":null,"notes":null,"members":[]}]}`;
+
+            const localMessages = imageBase64
+              ? messages
+              : [
+                  { role: 'system', content: compactPrompt },
+                  { role: 'user', content: normalizedText || 'วิเคราะห์ภารกิจ' }
+                ];
+
             const localRes = await fetch(`${LOCAL_AI_BASE_URL}/chat/completions`, {
               method: 'POST',
               headers: {
@@ -1165,7 +1206,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
               },
               body: JSON.stringify({
                 model: LOCAL_AI_CHAT_MODEL,
-                messages,
+                messages: localMessages,
                 temperature: 0.1,
                 max_tokens: targetMaxTokens
               }),
