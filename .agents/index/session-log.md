@@ -1,5 +1,14 @@
 # Development Session Log & Architecture History
 
+## 📅 Session Log: 2026-12-30
+
+### Version 4.28 - Dual-AI Hybrid Support (OpenTyphoon Primary + Ubuntu/Tailscale Local AI Fallback)
+- **Configurable Local AI Fallback (`api/line-webhook.js`)**:
+  - Added `LOCAL_AI_BASE_URL`, `LOCAL_AI_API_KEY`, `LOCAL_AI_OCR_MODEL` (default `typhoon-ocr`), and `LOCAL_AI_CHAT_MODEL` (default `qwen2.5:7b`) environment variables.
+  - **Dual-OCR (`extractTextWithTyphoonOCR`)**: Uses OpenTyphoon OCR as primary (20s timeout when fallback is configured) and automatically falls back to `LOCAL_AI_OCR_MODEL` via `${LOCAL_AI_BASE_URL}/chat/completions` if OpenTyphoon OCR times out or errors.
+  - **Dual-LLM (`analyzeMissionOrderWithAI`)**: Uses `typhoon-v2.5-30b-a3b-instruct` as primary (28s cap when fallback is configured) and automatically falls back to `LOCAL_AI_CHAT_MODEL` within the remaining 52s Vercel budget.
+- **Git Commit**: Pushed to `manudnot/member-calendar-sync-app` main branch.
+
 ## 📅 Session Log: 2026-12-29 (Update 2)
 
 ### Version 4.27 - Dynamic Member Name Display, Busy-Member Filtering (LINE) & Conflict Alert + Default Non-Virtual (Web)

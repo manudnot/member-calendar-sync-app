@@ -10,6 +10,10 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const LINE_CHANNEL_ACCESS_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN || '5yYbM9jVR9aNZS6RvDhS8D0ow/t7VHSpE3kX5PQXqK4h0OpEbaqIxj+Oy1eKAYfFBsMF+twQeDmtj0lwfSa30tJJtYHZqeTX35Z7V/9wOpWD5d3Mq0tAt96uWMXfKRDBCcFstKpuSXG26xG+Uy3SWQdB04t89/1O/w1cDnyilFU=';
 const LINE_CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET || '21ce08aa85816d7feb7c0d62f500e779';
 const TYPHOON_API_KEY = process.env.TYPHOON_API_KEY || 'sk-JfnzdevrTSBsAw9GRBda4zhHtTNMkEFM9GEnLjc4Pyu0WPaS';
+const LOCAL_AI_BASE_URL = (process.env.LOCAL_AI_BASE_URL || '').replace(/\/+$/, '');
+const LOCAL_AI_API_KEY = process.env.LOCAL_AI_API_KEY || '';
+const LOCAL_AI_OCR_MODEL = process.env.LOCAL_AI_OCR_MODEL || 'typhoon-ocr';
+const LOCAL_AI_CHAT_MODEL = process.env.LOCAL_AI_CHAT_MODEL || 'qwen2.5:7b';
 
 // Dynamic Supabase member fetch & matching
 async function fetchMembersFromSupabase() {
@@ -727,13 +731,14 @@ export async function extractTextWithTyphoonOCR(fileBuf, filename = 'document.pd
     formData.append('top_p', '0.6');
     formData.append('repetition_penalty', '1.2');
 
+    const ocrTimeoutMs = LOCAL_AI_BASE_URL ? 20000 : 38000;
     const res = await fetch('https://api.opentyphoon.ai/v1/ocr', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${TYPHOON_API_KEY}`
       },
       body: formData,
-      signal: AbortSignal.timeout(38000)
+      signal: AbortSignal.timeout(ocrTimeoutMs)
     });
 
     if (res.ok) {
@@ -750,13 +755,51 @@ export async function extractTextWithTyphoonOCR(fileBuf, filename = 'document.pd
           }
         }
       }
-      return extractedTexts.join('\n\n').trim();
+      const primaryText = extractedTexts.join('\n\n').trim();
+      if (primaryText) return primaryText;
     } else {
       const errBody = await res.text();
       console.warn('Typhoon OCR API returned non-OK status:', res.status, errBody);
     }
   } catch (err) {
     console.warn('Typhoon OCR error:', err?.message || err);
+  }
+
+  // Fallback: Local/Ubuntu Tunnel Typhoon-OCR (OpenAI-compatible /chat/completions)
+  if (LOCAL_AI_BASE_URL && mimeType && mimeType.startsWith('image/')) {
+    try {
+      console.log(`Falling back to LOCAL_AI OCR (${LOCAL_AI_OCR_MODEL})...`);
+      const imgB64 = Buffer.from(fileBuf).toString('base64');
+      const localRes = await fetch(`${LOCAL_AI_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(LOCAL_AI_API_KEY ? { 'Authorization': `Bearer ${LOCAL_AI_API_KEY}` } : {})
+        },
+        body: JSON.stringify({
+          model: LOCAL_AI_OCR_MODEL,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Extract all text from the image.' },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imgB64}` } }
+            ]
+          }],
+          temperature: 0.1,
+          max_tokens: 4096
+        }),
+        signal: AbortSignal.timeout(20000)
+      });
+      if (localRes.ok) {
+        const localData = await localRes.json();
+        const localText = (localData.choices?.[0]?.message?.content || '').trim();
+        if (localText) return localText;
+      } else {
+        console.warn('Local AI OCR failed with status:', localRes.status);
+      }
+    } catch (localErr) {
+      console.warn('Local AI OCR error:', localErr?.message || localErr);
+    }
   }
   return '';
 }
@@ -1048,8 +1091,9 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
       };
 
       let parsedObj = null;
+      const effectivePrimaryTimeout = LOCAL_AI_BASE_URL ? Math.min(28000, primaryTimeoutMs) : primaryTimeoutMs;
       const attempts = [
-        { timeoutMs: primaryTimeoutMs, maxTokens: targetMaxTokens },
+        { timeoutMs: effectivePrimaryTimeout, maxTokens: targetMaxTokens },
         { timeoutMs: 25000, maxTokens: targetMaxTokens }
       ];
 
@@ -1092,6 +1136,41 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
           }
         } catch (attemptErr) {
           console.warn(`Typhoon attempt ${attemptIdx + 1} failed:`, attemptErr.name === 'TimeoutError' ? 'Timeout' : attemptErr.message);
+        }
+      }
+
+      // Fallback: Local/Ubuntu Tunnel LLM (e.g. qwen2.5:7b) if OpenTyphoon Chat failed/timed out
+      if (!parsedObj && LOCAL_AI_BASE_URL) {
+        const remainingMs = totalBudgetMs - (Date.now() - aiStartMs);
+        if (remainingMs >= 8000) {
+          try {
+            console.log(`Falling back to LOCAL_AI Chat (${LOCAL_AI_CHAT_MODEL}) with ${remainingMs}ms remaining...`);
+            const localRes = await fetch(`${LOCAL_AI_BASE_URL}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(LOCAL_AI_API_KEY ? { 'Authorization': `Bearer ${LOCAL_AI_API_KEY}` } : {})
+              },
+              body: JSON.stringify({
+                model: LOCAL_AI_CHAT_MODEL,
+                messages,
+                temperature: 0.1,
+                max_tokens: targetMaxTokens
+              }),
+              signal: AbortSignal.timeout(Math.min(25000, remainingMs))
+            });
+            if (localRes.ok) {
+              const localData = await localRes.json();
+              const rawJsonText = localData.choices?.[0]?.message?.content || '';
+              if (rawJsonText) {
+                parsedObj = parseMissionsJsonSafely(rawJsonText);
+              }
+            } else {
+              console.warn('Local AI Chat failed with status:', localRes.status);
+            }
+          } catch (localErr) {
+            console.warn('Local AI Chat error:', localErr?.message || localErr);
+          }
         }
       }
 
