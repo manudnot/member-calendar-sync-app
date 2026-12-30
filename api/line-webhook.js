@@ -731,7 +731,7 @@ export async function extractTextWithTyphoonOCR(fileBuf, filename = 'document.pd
     formData.append('top_p', '0.6');
     formData.append('repetition_penalty', '1.2');
 
-    const ocrTimeoutMs = LOCAL_AI_BASE_URL ? 20000 : 38000;
+    const ocrTimeoutMs = LOCAL_AI_BASE_URL ? 10000 : 38000;
     const res = await fetch('https://api.opentyphoon.ai/v1/ocr', {
       method: 'POST',
       headers: {
@@ -1091,11 +1091,16 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
       };
 
       let parsedObj = null;
-      const effectivePrimaryTimeout = LOCAL_AI_BASE_URL ? Math.min(28000, primaryTimeoutMs) : primaryTimeoutMs;
-      const attempts = [
-        { timeoutMs: effectivePrimaryTimeout, maxTokens: targetMaxTokens },
-        { timeoutMs: 25000, maxTokens: targetMaxTokens }
-      ];
+      const reserveForLocalMs = LOCAL_AI_BASE_URL ? 24000 : 0;
+      const effectivePrimaryTimeout = LOCAL_AI_BASE_URL
+        ? Math.min(totalBudgetMs <= 36000 ? 7000 : 12000, Math.max(5000, totalBudgetMs - reserveForLocalMs))
+        : primaryTimeoutMs;
+      const attempts = LOCAL_AI_BASE_URL
+        ? [{ timeoutMs: effectivePrimaryTimeout, maxTokens: targetMaxTokens }]
+        : [
+            { timeoutMs: effectivePrimaryTimeout, maxTokens: targetMaxTokens },
+            { timeoutMs: 25000, maxTokens: targetMaxTokens }
+          ];
 
       for (let attemptIdx = 0; attemptIdx < attempts.length; attemptIdx++) {
         const elapsedMs = Date.now() - aiStartMs;
@@ -1157,7 +1162,7 @@ export async function analyzeMissionOrderWithAI(text, imageBase64 = null, dbMemb
                 temperature: 0.1,
                 max_tokens: targetMaxTokens
               }),
-              signal: AbortSignal.timeout(Math.min(25000, remainingMs))
+              signal: AbortSignal.timeout(Math.min(28000, remainingMs))
             });
             if (localRes.ok) {
               const localData = await localRes.json();
